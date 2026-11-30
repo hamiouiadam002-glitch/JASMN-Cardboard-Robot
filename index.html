@@ -204,7 +204,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       <option value="off">Off</option>
     </select>
     <label for="manualChk" class="chk"><input type="checkbox" id="manualChk"> Manual control (sliders page)</label>
-    <p class="note">Swaps this page for sliders that move the hands, neck and base, and a list of ready-made movements. It needs the robot link to be working. It switches off again when you reload the page.</p>
+    <p class="note">Swaps this page for sliders that move the hands, head and base, and a list of ready-made movements. It needs the robot link to be working. It switches off again when you reload the page.</p>
     <div class="btns">
       <button type="button" id="load">Load models</button>
       <button type="button" id="save" aria-pressed="true">Save</button>
@@ -974,16 +974,15 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   // ---- BODY ACTIONS (piece 9) ----
   // The phone only sends the NAME of a gesture. The ESP32 holds the choreography and the safety limits.
-  // Servos: base = turns the whole body left/right (horizontal), neck = turns the head left/right (horizontal),
+  // Servos: base = turns the whole body left/right (horizontal), neck = moves the head UP and DOWN (cardboard mechanism),
   // armL / armR = the arms, swinging up/down at the shoulders (vertical). Rest pose: base 90, neck 130 (real degrees, 100 to 170), arms 10 (down).
-  // There is no up/down head movement, so there is no "nod". Angles here are only for the on-screen label;
+  // The head only moves up and down, so it can nod (yes) but cannot shake (no). Angles here are only for the on-screen label;
   // the real angles and limits will live in the ESP32 code and get calibrated on the real robot.
-  var ACTIONS = ['none', 'look_left', 'look_right', 'look_center', 'turn_left', 'turn_right', 'shake', 'wave', 'raise_arms', 'lower_arms', 'shrug', 'flap'];
+  var ACTIONS = ['none', 'look_up', 'look_down', 'look_center', 'nod', 'wave', 'raise_arms', 'lower_arms', 'shrug', 'flap'];   // turn_left / turn_right come back when the base servo is back
   var ACTION_INFO = {
     none: 'stay still',
-    look_left: 'neck 130 -> 100', look_right: 'neck 130 -> 170', look_center: 'neck -> 130, base -> 90',
-    turn_left: 'base 90 -> 65 (neck follows)', turn_right: 'base 90 -> 115 (neck follows)',
-    shake: 'neck 130 -> 100 -> 165 -> 102 -> 147 -> 130',
+    look_up: 'head 130 -> 165', look_down: 'head 130 -> 105', look_center: 'head -> 130, base -> 90',
+    nod: 'head 130 -> 108 -> 136 -> 113 -> 134 -> 130',
     wave: 'armR 10 -> 110, swing x3, back to 10',
     raise_arms: 'armL + armR -> 110', lower_arms: 'armL + armR -> 10',
     shrug: 'both arms 10 -> 50 -> 10, quick',
@@ -1013,7 +1012,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     + 'Reply in the language the person used (English, French or Arabic). '
     + 'Choose the eye expression that fits what you are saying right now (use scared when something frightening is mentioned or you are startled). If the message says you were just woken by a loud shout and got an electric shock, react to it in character in one short sentence, startled, a bit grumpy or funny, then answer. '
     + 'You cannot browse the internet yourself. When live information from a web search is given to you, use it. Never invent live facts such as the time, weather, news, prices or scores; if you cannot check them, say so honestly in one short sentence. '
-    + 'You also have a body that can move. Pick an action only when it feels natural: wave when greeting or saying goodbye, shake (your head turns side to side) when you disagree or say no, look_left or look_right when something makes you curious, turn_left or turn_right to turn your whole body toward something, shrug when you do not know, raise_arms or flap when you are very excited. You cannot nod. Otherwise use none.';
+    + 'You also have a body that can move. Pick an action only when it feels natural: wave when greeting or saying goodbye, nod (your head moves down and up) when you agree or say yes, look_up when you are curious, thinking or surprised, look_down when you are shy, sad or embarrassed, shrug when you do not know, raise_arms or flap when you are very excited. Your head only moves up and down, so you cannot shake it to say no: say no with your words. Otherwise use none.';
   var GEMINI = 'https://generativelanguage.googleapis.com/v1beta/';
   var PROVIDERS = {
     groq:   { name: 'Groq',   base: 'https://api.groq.com/openai/v1/',  def: 'openai/gpt-oss-120b' },
@@ -2000,11 +1999,11 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     var SWAP_HANDS = false;     // set to true if the left slider moves the arm on the wrong side
     var HAS_BASE = false;       // set to true again once a working base servo is connected
     var LIM = { r: [5, 175], l: [5, 175], n: [25, 155], b: [25, 155] };   // neck and base are narrower on purpose: protects the 9IMOD servos
-    // The neck slider still sends 25..155 (90 = middle). The robot stretches that onto the real neck angles 100..170 (front = 130).
+    // The head slider still sends 25..155 (90 = middle). The robot stretches that onto the real head angles 100..170 (100 = down, 130 = straight, 170 = up).
     // These three numbers must match NECK_MIN, NECK_C and NECK_MAX in the ESP32 sketch; they only change the number shown on the slider.
     var NECK_START = 100, NECK_FRONT = 130, NECK_END = 170;
     function shownAngle(axis, v) { return axis === 'n' ? Math.round(NECK_FRONT + (v - 90) * (v >= 90 ? NECK_END - NECK_FRONT : NECK_FRONT - NECK_START) / 65) : Math.round(v); }
-    var NAMES = { r: 'RIGHT HAND', l: 'LEFT HAND', n: 'NECK', b: 'BASE' };
+    var NAMES = { r: 'RIGHT HAND', l: 'LEFT HAND', n: 'HEAD', b: 'BASE' };
     var REST = { r: 10, l: 10, n: 90, b: 90 };
     var vals = { r: 10, l: 10, n: 90, b: 90 };
     var N = null;                                           // "leave this one alone"
@@ -2025,14 +2024,14 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         { t: 'Arms out (T pose) and hold', s: [st(90, 90, N, N, 800, 1800), st(10, 10, N, N, 800)] },
         { t: 'Slow stretch', s: [st(165, 165, N, N, 2000, 1200), st(10, 10, N, N, 2000)] }
       ] },
-      { g: 'Neck & base', items: [
-        { t: 'Look left and right ×3', s: rep(3, [st(N, N, 40, N, 600), st(N, N, 140, N, 600)]).concat([st(N, N, 90, N, 600)]) },
-        { t: 'Head "no" shake ×4', s: rep(4, [st(N, N, 60, N, 200), st(N, N, 120, N, 200)]).concat([st(N, N, 90, N, 300)]) },
+      { g: 'Head & base', items: [
+        { t: 'Look up and down ×3', s: rep(3, [st(N, N, 145, N, 600), st(N, N, 45, N, 600)]).concat([st(N, N, 90, N, 600)]) },
+        { t: 'Head "yes" nod ×4', s: rep(4, [st(N, N, 55, N, 260), st(N, N, 100, N, 260)]).concat([st(N, N, 90, N, 300)]) },
         { t: 'Base spin left and right ×3', s: rep(3, [st(N, N, N, 40, 900), st(N, N, N, 140, 900)]).concat([st(N, N, N, 90, 700)]) },
-        { t: 'Neck and base spin opposite ways ×6', s: rep(6, [st(N, N, 40, 140, 700), st(N, N, 140, 40, 700)]).concat([st(N, N, 90, 90, 700)]) },
-        { t: 'Neck and base spin the same way ×3', s: rep(3, [st(N, N, 40, 40, 800), st(N, N, 140, 140, 800)]).concat([st(N, N, 90, 90, 700)]) },
-        { t: 'Slow look around', s: [st(N, N, 30, N, 1800, 500), st(N, N, 150, N, 3200, 500), st(N, N, 90, N, 1800)] },
-        { t: 'Look left, hold, look right', s: [st(N, N, 35, N, 700, 1200), st(N, N, 145, N, 1200, 1200), st(N, N, 90, N, 700)] },
+        { t: 'Head and base move opposite ways ×6', s: rep(6, [st(N, N, 40, 140, 700), st(N, N, 140, 40, 700)]).concat([st(N, N, 90, 90, 700)]) },
+        { t: 'Head and base move together ×3', s: rep(3, [st(N, N, 40, 40, 800), st(N, N, 140, 140, 800)]).concat([st(N, N, 90, 90, 700)]) },
+        { t: 'Slow look down then up', s: [st(N, N, 30, N, 1800, 500), st(N, N, 150, N, 3200, 500), st(N, N, 90, N, 1800)] },
+        { t: 'Look down, hold, look up', s: [st(N, N, 35, N, 700, 1200), st(N, N, 145, N, 1200, 1200), st(N, N, 90, N, 700)] },
         { t: 'Scan the room', s: [st(N, N, 60, 35, 1800, 400), st(N, N, 120, 145, 3200, 400), st(N, N, 90, 90, 1800)] }
       ] },
       { g: 'Full body', items: [
@@ -2067,7 +2066,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         var p = (vals[axis] - lim[0]) / (lim[1] - lim[0]);
         p = Math.max(0, Math.min(1, p));
         if (vertical) fill.style.height = (p * 100) + '%'; else fill.style.width = (p * 100) + '%';
-        lab.textContent = disabled ? NAMES[axis] + '  (not connected)' : NAMES[axis] + '  ' + shownAngle(axis, vals[axis]) + '°';
+        var shown = shownAngle(axis, vals[axis]), mark = (axis === 'n') ? (shown < NECK_FRONT - 3 ? '↓ ' : shown > NECK_FRONT + 3 ? '↑ ' : '') : '';   // head: arrow shows down or up
+        lab.textContent = disabled ? NAMES[axis] + '  (not connected)' : NAMES[axis] + '  ' + mark + shown + '°';
       }
       function flush() {
         clearTimeout(timer); timer = 0;
