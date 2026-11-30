@@ -991,15 +991,15 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   // ---- BODY ACTIONS (piece 9) ----
   // The phone only sends the NAME of a gesture. The ESP32 holds the choreography and the safety limits.
   // Servos: base = turns the whole body left/right (horizontal), neck = turns the head left/right (horizontal),
-  // armL / armR = the arms, swinging up/down at the shoulders (vertical). Rest pose: base 90, neck 90, arms 10 (down).
+  // armL / armR = the arms, swinging up/down at the shoulders (vertical). Rest pose: base 90, neck 130 (real degrees, 10 to 250), arms 10 (down).
   // There is no up/down head movement, so there is no "nod". Angles here are only for the on-screen label;
   // the real angles and limits will live in the ESP32 code and get calibrated on the real robot.
   var ACTIONS = ['none', 'look_left', 'look_right', 'look_center', 'turn_left', 'turn_right', 'shake', 'wave', 'raise_arms', 'lower_arms', 'shrug', 'flap'];
   var ACTION_INFO = {
     none: 'stay still',
-    look_left: 'neck 90 -> 60', look_right: 'neck 90 -> 120', look_center: 'neck -> 90, base -> 90',
+    look_left: 'neck 130 -> 75', look_right: 'neck 130 -> 185', look_center: 'neck -> 130, base -> 90',
     turn_left: 'base 90 -> 65 (neck follows)', turn_right: 'base 90 -> 115 (neck follows)',
-    shake: 'neck 90 -> 65 -> 115 -> 65 -> 90',
+    shake: 'neck 130 -> 95 -> 165 -> 102 -> 147 -> 130',
     wave: 'armR 10 -> 110, swing x3, back to 10',
     raise_arms: 'armL + armR -> 110', lower_arms: 'armL + armR -> 10',
     shrug: 'both arms 10 -> 50 -> 10, quick',
@@ -2017,6 +2017,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     var SWAP_HANDS = false;     // set to true if the left slider moves the arm on the wrong side
     var HAS_BASE = false;       // set to true again once a working base servo is connected
     var LIM = { r: [5, 175], l: [5, 175], n: [25, 155], b: [25, 155] };   // neck and base are narrower on purpose: protects the 9IMOD servos
+    // The neck slider still sends 25..155 (90 = middle). The robot stretches that onto the real neck angles 10..250 (front = 130).
+    // These two numbers must match NECK_C and NECK_MAX in the ESP32 sketch; they only change the number shown on the slider.
+    var NECK_FRONT = 130, NECK_END = 250;
+    function shownAngle(axis, v) { return axis === 'n' ? Math.round(NECK_FRONT + (v - 90) * (NECK_END - NECK_FRONT) / 65) : Math.round(v); }
     var NAMES = { r: 'RIGHT HAND', l: 'LEFT HAND', n: 'NECK', b: 'BASE' };
     var REST = { r: 10, l: 10, n: 90, b: 90 };
     var vals = { r: 10, l: 10, n: 90, b: 90 };
@@ -2080,7 +2084,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         var p = (vals[axis] - lim[0]) / (lim[1] - lim[0]);
         p = Math.max(0, Math.min(1, p));
         if (vertical) fill.style.height = (p * 100) + '%'; else fill.style.width = (p * 100) + '%';
-        lab.textContent = disabled ? NAMES[axis] + '  (not connected)' : NAMES[axis] + '  ' + Math.round(vals[axis]) + '°';
+        lab.textContent = disabled ? NAMES[axis] + '  (not connected)' : NAMES[axis] + '  ' + shownAngle(axis, vals[axis]) + '°';
       }
       function flush() {
         clearTimeout(timer); timer = 0;
