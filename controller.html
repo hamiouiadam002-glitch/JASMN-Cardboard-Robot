@@ -25,7 +25,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000}
 <div id="log"></div>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
-var URL='wss://na2a3718.ala.eu-central-1.emqxsl.com:8084/mqtt';
+var BROKER_URL='wss://na2a3718.ala.eu-central-1.emqxsl.com:8084/mqtt';
 var ROOM='jasmn/cam/7d9c2f81a64b3e90c51a8f62d4b7e103';   // must match the phone page
 var USER='jasmn-cam',PASS='';
 try{PASS=localStorage.getItem('jasmn.campass')||'';}catch(e){}
@@ -34,7 +34,7 @@ var $=function(i){return document.getElementById(i);};
 function log(s){$('log').textContent=new Date().toLocaleTimeString()+' '+s+'\n'+$('log').textContent.slice(0,1500);}
 function set(id,txt,cls){var e=$(id);e.textContent=txt;e.className='pill '+cls;}
 var pc=null,sid=null,ice=[],timer=null;
-var cl=mqtt.connect(URL,{username:USER,password:PASS,clientId:'jasmn-cam-desk-'+Math.random().toString(16).slice(2,10),keepalive:30,reconnectPeriod:3000,connectTimeout:10000,clean:true});
+var cl=mqtt.connect(BROKER_URL,{username:USER,password:PASS,clientId:'jasmn-cam-desk-'+Math.random().toString(16).slice(2,10),keepalive:30,reconnectPeriod:3000,connectTimeout:10000,clean:true});
 cl.on('connect',function(){cl.subscribe(ROOM+'/p2c');set('sig','Signaling: connected','ok');$('req').disabled=false;log('signaling connected');});
 cl.on('close',function(){set('sig','Signaling: offline','bad');$('req').disabled=true;});
 cl.on('error',function(e){set('sig','Signaling error','bad');log('error '+(e&&e.message));if(/auth/i.test(e&&e.message||'')){try{localStorage.removeItem('jasmn.campass');}catch(x){}}});
