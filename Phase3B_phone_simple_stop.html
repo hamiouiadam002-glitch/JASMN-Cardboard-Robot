@@ -2284,7 +2284,6 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #jsfBtn .dots{display:flex;gap:4px;margin-top:3px}
 #jsfBtn .dots i{width:7px;height:7px;border-radius:50%;background:#777;border:1px solid #000;display:block}
 #jsfBtn.wait{background:#a60;box-shadow:none}
-#bar{padding-left:calc(max(16px,env(safe-area-inset-left,0px)) + 70px)}   /* the face page chip row starts to the right of the round STOP button */
 #jsfMsg{position:fixed;left:84px;right:84px;bottom:calc(max(14px,env(safe-area-inset-bottom,0px)) + 66px);z-index:100001;display:none;text-align:center;background:rgba(10,14,30,.95);border:2px solid #d80;border-radius:12px;padding:8px 12px;color:#fff;font:600 13px/1.35 -apple-system,Helvetica,Arial,sans-serif;pointer-events:none}
 #jsfMsg.bad{border-color:#e22}#jsfMsg.ok{border-color:#2a2}
 </style>
@@ -2338,6 +2337,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     $('jsfB').style.background = brokerOk() ? '#2c2' : '#e22';                        // dot 1: website <-> broker
     $('jsfR').style.background = !seenEver ? '#777' : !fresh ? '#e22' : st.so === 1 ? '#d80' : '#2c2';   // dot 2: the real robot
     btn.className = pend ? 'wait' : '';
+    var here = !!window.__jmanual;                                                   // STOP lives on the Manual Control (sliders) page only
+    btn.style.display = here ? 'flex' : 'none';
     $('jsfLab').textContent = 'STOP';
     $('jsfSub').textContent = pend ? 'sent...' : '';
     if (pend) txt = 'STOP sent. Waiting for the robot to confirm...';
@@ -2347,7 +2348,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     else if (fresh && st.so === 1) { txt = 'Servo outputs are OFF (' + (WHY[st.why] || 'unknown reason') + '). Touch the face or move a slider to continue.'; }
     $('jsfTxt').textContent = txt;
     $('jsfMsg').className = tone;
-    $('jsfMsg').style.display = txt ? 'block' : 'none';
+    $('jsfMsg').style.display = (txt && here) ? 'block' : 'none';
   }
 
   function attach(c) {
