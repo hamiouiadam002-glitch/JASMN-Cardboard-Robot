@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>JASMN Controller – Phase 4</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{margin:0;background:#0a0e1e;color:#fff;font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px}
+h1{margin:0 0 10px;color:#c5b;letter-spacing:6px}
+#bar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap;justify-content:center}
+.pill{padding:6px 12px;border-radius:999px;border:2px solid #09f;font-size:14px}
+.ok{background:#1db954}.bad{background:#a33}.idle{background:#334}.warn{background:#b8860b}
+button{border:0;border-radius:8px;padding:10px 18px;font-size:15px;font-weight:700;color:#fff;background:#09f;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}#stop{background:#c33}
+#wrap{width:min(960px,96vw);aspect-ratio:16/9;background:#000;border:3px solid #09f;border-radius:10px;position:relative}
+video{width:100%;height:100%;object-fit:contain;background:#000}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:.6}
+#statsRow{margin-top:10px;display:flex;gap:10px;align-items:center;font:13px monospace}
+#log{margin-top:10px;font:12px monospace;opacity:.7;max-width:960px;white-space:pre-wrap}
+</style></head><body>
+<h1>JASMN</h1>
+<div id="bar">
+ <span class="pill idle" id="sig">Signaling: connecting…</span>
+ <span class="pill idle" id="phone">Phone: unknown</span>
+ <span class="pill idle" id="cam">Camera: off</span>
+ <span class="pill idle" id="face">Faces: off</span>
+ <button id="req" disabled>Request camera</button>
+ <button id="stop" disabled>Stop</button>
+</div>
+<div id="wrap"><video id="v" autoplay playsinline muted></video><canvas id="ov"></canvas><div id="ph">No camera feed</div></div>
+<div id="statsRow"><span class="pill idle" id="qual">Quality: –</span><span id="stats">–</span></div>
+<div id="log"></div>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+var BROKER_URL='wss://na2a3718.ala.eu-central-1.emqxsl.com:8084/mqtt';
+var ROOM='jasmn/cam/7d9c2f81a64b3e90c51a8f62d4b7e103';   // must match the phone page
+var USER='jasmn-cam',PASS='';
+var REQ_MS=40000, HB_SEND_MS=3000, PHONE_STALE_MS=12000, STATS_MS=1000;
+try{PASS=localStorage.getItem('jasmn.campass')||'';}catch(e){}
+if(!PASS){PASS=(prompt('Enter the jasmn-cam password (asked once on this browser)')||'').trim();try{if(PASS)localStorage.setItem('jasmn.campass',PASS);}catch(e){}}
+var $=function(i){return document.getElementById(i);};
+function log(s){$('log').textContent=new Date().toLocaleTimeString()+' '+s+'\n'+$('log').textContent.slice(0,1500);}
+function set(id,txt,cls){var e=$(id);e.textContent=txt;e.className='pill '+cls;}
+var pc=null,sid=null,iceQ=[],timer=null,hbTimer=null,statsTimer=null,prev=null,chain=Promise.resolve();
+var presence=null,lastPhoneHb=0;
+
+var CID=Math.random().toString(16).slice(2,10);   // identifies this page, so an old page's "will" can never stop a newer page's session
+var cl=mqtt.connect(BROKER_URL,{username:USER,password:PASS,clientId:'jasmn-cam-desk-'+CID,keepalive:30,reconnectPeriod:3000,connectTimeout:10000,clean:true,
+  will:{topic:ROOM+'/c2p',payload:JSON.stringify({t:'gone',cid:CID}),qos:0}});   // broker tells the phone if this page dies
+function send(o){if(cl.connected)cl.publish(ROOM+'/c2p',JSON.stringify(o));}
+function phoneOnline(){return Date.now()-lastPhoneHb<PHONE_STALE_MS;}   // heartbeats only: a retained "online" message expires with the heartbeats
+function refreshUI(){
+  if(!cl.connected){$('req').disabled=true;return;}
+  var on=phoneOnline();
+  if(sid&&!on){send({t:'stop',sid:sid});reset('Camera: phone stopped answering');return;}   // heartbeats stopped mid-session
+  set('phone',on?'Phone: online':(presence==='offline'?'Phone: offline':'Phone: not seen'),on?'ok':'bad');
+  $('req').disabled=!on||!!sid;
+}
+cl.on('connect',function(){cl.subscribe(ROOM+'/p2c');cl.subscribe(ROOM+'/presence');set('sig','Signaling: connected','ok');log('signaling connected');refreshUI();});
+cl.on('close',function(){set('sig','Signaling: offline','bad');$('req').disabled=true;if(sid)reset('Camera: signaling lost');});   // phone stops itself when our heartbeat stops
+cl.on('error',function(e){set('sig','Signaling error','bad');log('error '+(e&&e.message));if(/auth/i.test(e&&e.message||'')){try{localStorage.removeItem('jasmn.campass');}catch(x){}}});
+setInterval(refreshUI,2000);
+
+function reset(txt){
+  clearTimeout(timer);clearInterval(hbTimer);clearInterval(statsTimer);timer=hbTimer=statsTimer=null;prev=null;
+  if(pc){try{pc.close();}catch(e){}pc=null;}
+  stopFaces();
+  sid=null;iceQ=[];
+  $('v').srcObject=null;$('ph').style.display='flex';
+  set('cam',txt||'Camera: off','idle');$('stop').disabled=true;
+  $('stats').textContent='–';set('qual','Quality: –','idle');refreshUI();
+}
+
+// ---- Phase 4: automatic face tracking (desktop only; the phone never shows a camera preview) ----
+var MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21',MODEL='https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+var DETECT_MS=100,SEND_MS=125,KEEPALIVE_MS=600,SWITCH_RATIO=1.15,SWITCH_HOLD_MS=300,MISS_MAX=6,MIN_CONF=0.4;
+var COLORS=['#ff3b30','#34c759','#ffd60a','#bf5af2','#ff9f0a','#64d2ff','#ff2d95','#30d5c8'];
+var detP=null,det=null,faceTimer=null,tracks=[],nextTrack=1,target=0,switchSince=0,lastTs=0,lastSent=null,fbusy=false;
+function nextTs(){lastTs=Math.max(lastTs+1,Date.now());return lastTs;}
+function iou(a,b){var x=Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),y=Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y)),i=x*y;return i/(a.w*a.h+b.w*b.h-i||1);}
+function mergeBoxes(bs){var out=[];bs.slice().sort(function(a,b){return b.w*b.h-a.w*a.h;}).forEach(function(b){if(!out.some(function(o){return iou(o,b)>.4;}))out.push(b);});return out;}   // drop duplicates of the same face
+function getDetector(){
+  if(detP)return detP;
+  detP=(async function(){
+    try{
+      var mod=await import(MP+'/vision_bundle.mjs'),fs=await mod.FilesetResolver.forVisionTasks(MP+'/wasm');
+      var mk=function(del){return mod.FaceDetector.createFromOptions(fs,{baseOptions:{modelAssetPath:MODEL,delegate:del},runningMode:'VIDEO',minDetectionConfidence:MIN_CONF});};
+      var d;try{d=await mk('GPU');}catch(e){d=await mk('CPU');}
+      var cv=null,tick=0;
+      var toBoxes=function(r,ox,oy,s){return (r.detections||[]).filter(function(x){return x.boundingBox;}).map(function(x){var b=x.boundingBox;return{x:ox+b.originX*s,y:oy+b.originY*s,w:b.width*s,h:b.height*s};});};
+      // full frame every time (close faces); every 2nd call also one zoomed tile (overlapping thirds, any orientation) to catch small/far faces
+      return {detect:function(v){
+        var boxes=toBoxes(d.detectForVideo(v,nextTs()),0,0,1);
+        if((tick++)%2===1&&typeof document!=='undefined'&&document.createElement){
+          try{
+            var W=v.videoWidth,H=v.videoHeight,k=(tick>>1)%3,land=W>=H,cw=land?Math.round(W*.5):W,ch=land?H:Math.round(H*.5);
+            var cx=land?Math.round((W-cw)*k/2):0,cy=land?0:Math.round((H-ch)*k/2),s=Math.max(1,640/Math.max(cw,ch)*1.0);
+            cv=cv||document.createElement('canvas');cv.width=Math.round(cw*s);cv.height=Math.round(ch*s);
+            cv.getContext('2d').drawImage(v,cx,cy,cw,ch,0,0,cv.width,cv.height);
+            boxes=boxes.concat(toBoxes(d.detectForVideo(cv,nextTs()),cx,cy,1/s));
+          }catch(e){}
+        }
+        return mergeBoxes(boxes);}};
+    }catch(e){log('MediaPipe unavailable: '+(e&&e.message));}
+    if(typeof FaceDetector!=='undefined'){           // browser built-in detector as fallback
+      try{var nd=new FaceDetector({fastMode:true,maxDetectedFaces:10});
+        return {detect:async function(v){return (await nd.detect(v)).map(function(f){var b=f.boundingBox;return{x:b.x,y:b.y,w:b.width,h:b.height};});}};}catch(e){}
+    }
+    return null;
+  })();
+  return detP;
+}
+function startFaces(p,my){
+  if(faceTimer)return;
+  set('face','Faces: starting…','idle');
+  getDetector().then(function(d){
+    if(pc!==p||sid!==my)return;                       // session ended while the detector loaded
+    if(!d){detP=null;set('face','Faces: unavailable','bad');return;}
+    det=d;set('face','Faces: 0','idle');
+    faceTimer=setInterval(function(){faceStep(p,my);},DETECT_MS);
+  }).catch(function(){detP=null;if(pc===p&&sid===my)set('face','Faces: unavailable','bad');});
+}
+function stopFaces(){
+  clearInterval(faceTimer);faceTimer=null;det=null;tracks=[];target=0;switchSince=0;lastSent=null;fbusy=false;
+  var o=$('ov'),c=o.getContext&&o.getContext('2d');if(c)c.clearRect(0,0,o.width,o.height);
+  set('face','Faces: off','idle');
+}
+async function faceStep(p,my){
+  var v=$('v');
+  if(fbusy||pc!==p||sid!==my||!det||!v.videoWidth)return;
+  fbusy=true;
+  try{var boxes=await det.detect(v);if(pc===p&&sid===my)processFaces(boxes,v);}catch(e){}
+  fbusy=false;
+}
+var dimW=0,dimH=0;
+function processFaces(boxes,v){
+  var now=Date.now(),used={},i,j;
+  if(v.videoWidth!==dimW||v.videoHeight!==dimH){dimW=v.videoWidth;dimH=v.videoHeight;tracks=[];target=0;switchSince=0;lastSent=null;}   // phone rotated / stream size changed: pixel tracks are no longer comparable
+  tracks.forEach(function(t){t.seen=false;});
+  var faces=boxes.map(function(b){
+    var f={x:b.x,y:b.y,w:b.w,h:b.h,cx:b.x+b.w/2,cy:b.y+b.h/2,area:b.w*b.h},best=null,bd=1e9;
+    for(j=0;j<tracks.length;j++){var t=tracks[j];if(used[t.id])continue;var d=Math.hypot(t.cx-f.cx,t.cy-f.cy);if(d<bd&&d<Math.max(t.w,t.h)*.75){bd=d;best=t;}}
+    if(!best){best={id:nextTrack++,miss:0};best.color=COLORS[(best.id-1)%COLORS.length];tracks.push(best);}
+    used[best.id]=1;best.seen=true;best.miss=0;best.x=f.x;best.y=f.y;best.w=f.w;best.h=f.h;best.cx=f.cx;best.cy=f.cy;best.area=f.area;
+    f.t=best;return f;});
+  tracks=tracks.filter(function(t){if(!t.seen)t.miss++;return t.miss<=MISS_MAX;});
+  // closest face = largest rectangle; another face must be clearly bigger for a moment before we switch
+  var big=null;faces.forEach(function(f){if(!big||f.area>big.area)big=f;});
+  var cur=null;faces.forEach(function(f){if(f.t.id===target)cur=f;});
+  if(!faces.length){switchSince=0;if(!tracks.some(function(t){return t.id===target;}))target=0;}
+  else if(!cur&&!tracks.some(function(t){return t.id===target;})){target=big.t.id;cur=big;switchSince=0;}
+  else if(cur&&big.t.id!==target&&big.area>cur.area*SWITCH_RATIO){
+    if(!switchSince)switchSince=now;
+    if(now-switchSince>=SWITCH_HOLD_MS){target=big.t.id;cur=big;switchSince=0;}
+  }else switchSince=0;
+  drawFaces(faces,v);
+  set('face',faces.length?'Faces: '+faces.length+' · tracking':'Faces: 0',faces.length?'ok':'idle');
+  if(cur){
+    var x=cur.cx/v.videoWidth,y=cur.cy/v.videoHeight;
+    var moved=lastSent?Math.hypot(x-lastSent.x,y-lastSent.y):1;
+    if(!lastSent||lastSent.id!==target||(now-lastSent.at>=SEND_MS&&(moved>.01||now-lastSent.at>=KEEPALIVE_MS))){
+      send({t:'face',sid:sid,x:Math.round(x*1000)/1000,y:Math.round(y*1000)/1000,n:faces.length});
+      lastSent={x:x,y:y,at:now,id:target};
+    }
+  }
+}
+function drawFaces(faces,v){
+  var o=$('ov'),wr=$('wrap'),c=o.getContext&&o.getContext('2d');if(!c)return;
+  var W=wr.clientWidth||960,H=wr.clientHeight||540;
+  if(o.width!==W)o.width=W;if(o.height!==H)o.height=H;
+  c.clearRect(0,0,W,H);
+  var s=Math.min(W/v.videoWidth,H/v.videoHeight),ox=(W-v.videoWidth*s)/2,oy=(H-v.videoHeight*s)/2;   // video is letterboxed (object-fit:contain)
+  faces.forEach(function(f){
+    var tg=f.t.id===target;
+    c.strokeStyle=f.t.color;c.lineWidth=tg?5:2;
+    c.strokeRect(ox+f.x*s,oy+f.y*s,f.w*s,f.h*s);
+    if(tg){c.fillStyle=f.t.color;c.font='bold 14px sans-serif';c.fillText('CLOSEST',ox+f.x*s+4,oy+f.y*s-6);}
+  });
+}
+
+// ---- quality info (resolution, FPS, RTT, loss) ----
+async function pollStats(){
+  if(!pc)return;
+  var rep=await pc.getStats(),v=null,pair=null,locs={},now=Date.now();
+  rep.forEach(function(r){
+    if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video'))v=r;
+    else if(r.type==='candidate-pair'&&r.state==='succeeded'&&(r.nominated||r.selected))pair=r;
+    else if(r.type==='local-candidate')locs[r.id]=r;
+  });
+  if(!v)return;
+  var dt=prev?(now-prev.t)/1000:0,fps=v.framesPerSecond;
+  if(fps==null&&prev&&dt>0)fps=(v.framesDecoded-prev.fd)/dt;
+  var loss=0;
+  if(prev){var dl=(v.packetsLost||0)-prev.pl,dr=(v.packetsReceived||0)-prev.pr;if(dl+dr>0)loss=Math.max(0,dl)/(dl+dr)*100;}
+  prev={t:now,fd:v.framesDecoded||0,pl:v.packetsLost||0,pr:v.packetsReceived||0};
+  var rtt=pair&&pair.currentRoundTripTime!=null?pair.currentRoundTripTime*1000:null;
+  var path=pair&&locs[pair.localCandidateId]?locs[pair.localCandidateId].candidateType:'?';
+  fps=fps==null?null:Math.round(fps);
+  var q='good';
+  if((rtt!=null&&rtt>300)||loss>8||(fps!=null&&fps<8))q='poor';
+  else if((rtt!=null&&rtt>100)||loss>2||(fps!=null&&fps<15))q='fair';
+  $('stats').textContent=(v.frameWidth||'?')+'×'+(v.frameHeight||'?')+' · '+(fps==null?'?':fps)+' fps · RTT '+(rtt==null?'?':Math.round(rtt)+' ms')+' · loss '+loss.toFixed(1)+'% · via '+path;
+  set('qual','Quality: '+q,q==='good'?'ok':q==='fair'?'warn':'bad');
+}
+
+async function flushIce(){var p=pc,q=iceQ;iceQ=[];for(var i=0;i<q.length&&pc===p;i++){try{await p.addIceCandidate(q[i]);}catch(e){}}}
+
+$('req').onclick=function(){
+  reset();sid=Math.random().toString(16).slice(2,10);
+  var my=sid;
+  pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  pc.ontrack=function(e){$('v').srcObject=e.streams[0];$('ph').style.display='none';};
+  pc.onicecandidate=function(e){if(e.candidate)send({t:'ice',sid:my,c:e.candidate});};
+  pc.onconnectionstatechange=function(){
+    if(!pc||sid!==my)return;
+    log('webrtc '+pc.connectionState);
+    if(pc.connectionState==='connected'){clearTimeout(timer);set('cam','Camera: LIVE','ok');startFaces(pc,my);clearInterval(statsTimer);statsTimer=setInterval(function(){pollStats().catch(function(){});},STATS_MS);}
+    if(pc.connectionState==='failed')reset('Camera: connection failed');
+  };
+  pc.addTransceiver('video',{direction:'recvonly'});
+  send({t:'request',sid:my,cid:CID});
+  hbTimer=setInterval(function(){send({t:'hb',sid:my});},HB_SEND_MS);     // tells the phone this controller is still here
+  set('cam','Waiting for Allow on phone…','idle');$('req').disabled=true;$('stop').disabled=false;
+  timer=setTimeout(function(){send({t:'cancel',sid:my});reset('Camera: no answer (timeout)');},REQ_MS);
+};
+$('stop').onclick=function(){if(sid)send({t:'stop',sid:sid});reset();};
+
+async function handle(t,m){
+  if(t===ROOM+'/p2c'&&m.t==='hb'){lastPhoneHb=Date.now();return;}
+  if(!pc||m.sid!==sid)return;
+  if(m.t==='offer'){
+    var p=pc,my=sid;
+    await p.setRemoteDescription(m.sdp);if(pc!==p)return;      // session was reset meanwhile: drop quietly
+    await flushIce();if(pc!==p)return;
+    var a=await p.createAnswer();if(pc!==p)return;
+    await p.setLocalDescription(a);if(pc!==p)return;
+    send({t:'answer',sid:my,sdp:p.localDescription});set('cam','Connecting…','idle');}
+  else if(m.t==='ice'){if(pc.remoteDescription){try{await pc.addIceCandidate(m.c);}catch(e){}}else iceQ.push(m.c);}
+  else if(m.t==='deny'){reset('Camera: denied ('+(m.why||'')+')');}
+  else if(m.t==='stopped'){reset('Camera: stopped on phone');}
+}
+cl.on('message',function(t,b){
+  if(t===ROOM+'/presence'){
+    presence=b.toString();if(presence==='offline')lastPhoneHb=0;
+    if(presence==='offline'&&sid){send({t:'stop',sid:sid});reset('Camera: phone went offline');}   // phone may still hear us (false alarm): make it stop
+    refreshUI();return;
+  }
+  var m;try{m=JSON.parse(b.toString());}catch(e){return;}
+  chain=chain.then(function(){return handle(t,m);}).catch(function(e){log('msg error '+e.message);});   // strictly in order
+});
+// best effort on close/refresh; the broker "will" covers the case where this does not get through
+window.addEventListener('pagehide',function(){if(sid)send({t:'stop',sid:sid});});
+</script></body></html>
