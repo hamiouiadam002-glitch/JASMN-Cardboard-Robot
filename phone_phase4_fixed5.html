@@ -821,6 +821,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   window.__jTrack = function (fx, fy) {
     if (window.__jmanual || current === 'sleeping') return;       // sliders page open or STOP/sleeping: eyes stay as they are
     if (!isFinite(fx) || !isFinite(fy)) return;
+    if (typeof noteFace === 'function') noteFace();              // a visible face counts as an interaction: restarts the 40s/70s timers and ends 'sleepy'; it never wakes her from sleep
     trackOn = true;
     ptrX = clamp((.5 - fx) * 2.2, -1, 1);                          // coords are from the UPRIGHT, unmirrored front-camera picture: image left = screen's right
     ptrY = clamp((fy - .5) * 2.2, -1, 1);                          // image top (small fy) = eyes up (negative Y draws up)
@@ -1003,6 +1004,17 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       wakeT = setTimeout(function () { if (!busy) settle('surprised'); }, 1400);
     }
   }
+  /*NOTEFACE-BEGIN*/
+  function noteFace() {
+    if (Date.now() < sleepGuard) return;
+    if (autoStage === 2 || current === 'sleeping') return;         // asleep: a face alone never wakes her (only touch, voice or manual arm/neck/base movement)
+    lastActive = Date.now();                                       // awake or sleepy: a visible face is an interaction and restarts the 40s/70s timers
+    if (autoStage === 1) {                                         // sleepy -> quietly alert again (no startle), eyes keep following the face
+      autoStage = 0; clearTimeout(wakeT);
+      if (current === 'sleepy' && !talking && !busy) setMood(restMood());
+    }
+  }
+  /*NOTEFACE-END*/
   ['touchend', 'click', 'keydown'].forEach(function (ev) { document.addEventListener(ev, noteActive, true); });
   setInterval(function () {
     if (demo || talking || busy || document.hidden || ear.state === 'speech') return;

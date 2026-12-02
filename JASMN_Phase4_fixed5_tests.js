@@ -456,6 +456,34 @@ test('range', 'JS cost of scan/ROI bookkeeping + validation per step (simulated;
   const t0 = process.hrtime.bigint(); for (let i = 0; i < 5000; i++) P.msStep(ms, 1280, 720, [], run); const m = Number(process.hrtime.bigint() - t0) / 1e6 / 5000;
   console.log('     (msStep+validate: ' + m.toFixed(4) + ' ms/step in Node; real cost = one extra 128px BlazeFace inference only when no face is visible)'); assert(m < 1); });
 
+// ---- fixed5b: a detected face counts as an interaction (keeps her awake) ----
+test('awake', 'every face update restarts the idle timer (noteFace); none when sleeping/manual/junk', async () => { let n = 0;
+    const mk = (cur, extra) => { let k = 0; const w = { window: { ...extra }, noteFace: () => { k++; }, performance: { now: () => 5000 }, clamp: (v, a, b) => Math.max(a, Math.min(b, v)), isFinite, Math };
+    const src = /\/\*JTRACK-BEGIN[\s\S]*?\/\*JTRACK-END\*\//.exec(fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8'))[0];
+    vm.runInNewContext('var current="' + cur + '",ptrX=0,ptrY=0,ptrUntil=0;' + src, w); return { w, k: () => k }; };
+  const a = mk('neutral', {}); a.w.window.__jTrack(.3, .4); a.w.window.__jTrack(.6, .5); assert.strictEqual(a.k(), 2);
+  const b = mk('sleeping', {}); b.w.window.__jTrack(.3, .4); assert.strictEqual(b.k(), 0, 'sleeping (STOP) is not woken by tracking');
+  const m = mk('neutral', { __jmanual: true }); m.w.window.__jTrack(.3, .4); assert.strictEqual(m.k(), 0);
+  const j = mk('neutral', {}); j.w.window.__jTrack(NaN, .4); assert.strictEqual(j.k(), 0, 'junk is not an interaction'); });
+test('awake', 'idle timers unchanged (40s sleepy / 70s sleeping) and noteActive is what resets them', async () => { const s = fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8');
+  assert(/IDLE_SLEEPY = 40000, IDLE_SLEEP = 70000/.test(s) && /function noteActive\(\) \{[\s\S]*?lastActive = Date\.now\(\)/.test(s)); });
+
+// ---- fixed5: face = interaction for the sleepy/sleeping timers (SIMULATED page state; not tested on a real iPhone) ----
+function faceWorld(st) { const src = /\/\*NOTEFACE-BEGIN\*\/[\s\S]*?\/\*NOTEFACE-END\*\//.exec(fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8'))[0];
+  const c = { Date, clearTimeout, setMood: m => { c.current = m; c.moods.push(m); }, restMood: () => 'neutral', moods: [], sleepGuard: 0, autoStage: 0, current: 'neutral', wakeT: 0, talking: false, busy: false, lastActive: 0 }; Object.assign(c, st);
+  vm.runInNewContext(src + ';this.f=noteFace', c); return c; }
+test('sleep', 'awake: a visible face restarts the idle timers (lastActive refreshed)', async () => { const c = faceWorld({}); c.f(); assert(Date.now() - c.lastActive < 50 && c.autoStage === 0); });
+test('sleep', 'sleepy: a face ends sleepy quietly (back to rest mood, no startle) and restarts timers', async () => { const c = faceWorld({ autoStage: 1, current: 'sleepy' }); c.f();
+  assert.strictEqual(c.autoStage, 0); assert.deepStrictEqual(c.moods, ['neutral']); assert(Date.now() - c.lastActive < 50); });
+test('sleep', 'asleep: a face does NOT wake her and does not refresh the timers', async () => { const c = faceWorld({ autoStage: 2, current: 'sleeping' }); c.f();
+  assert.strictEqual(c.autoStage, 2); assert.strictEqual(c.current, 'sleeping'); assert.strictEqual(c.lastActive, 0); assert.deepStrictEqual(c.moods, []); });
+test('sleep', 'STOP/sleeping mood without auto stage also ignores faces; STOP guard window ignores faces', async () => { let c = faceWorld({ current: 'sleeping' }); c.f(); assert.strictEqual(c.lastActive, 0);
+  c = faceWorld({ sleepGuard: Date.now() + 1000 }); c.f(); assert.strictEqual(c.lastActive, 0); });
+test('sleep', 'face tracking hook calls noteFace (not noteActive) and sleeping hook still ignores eyes', async () => { let n = 0; const c = hookWorld(); c.noteFace = () => n++; c.window.__jTrack(.5, .5); assert.strictEqual(n, 1);
+  const s = fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8'); assert(!/noteActive\(\);\s*\/\/ a visible face/.test(s));
+  // touch / key still wake via noteActive; the sleepy timer still runs when no face is seen
+  assert(/addEventListener\(ev, noteActive, true\)/.test(s) && /IDLE_SLEEPY = 40000, IDLE_SLEEP = 70000/.test(s)); });
+
 (async () => {
   console.log('JASMN Phase 3A-2 + Phase 4 simulated tests (Node ' + process.version + ')');
   let fail = 0;
