@@ -470,7 +470,7 @@ test('awake', 'idle timers unchanged (40s sleepy / 70s sleeping) and noteActive 
 
 // ---- fixed5: face = interaction for the sleepy/sleeping timers (SIMULATED page state; not tested on a real iPhone) ----
 function faceWorld(st) { const src = /\/\*NOTEFACE-BEGIN\*\/[\s\S]*?\/\*NOTEFACE-END\*\//.exec(fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8'))[0];
-  const c = { Date, clearTimeout, setMood: m => { c.current = m; c.moods.push(m); }, restMood: () => 'neutral', moods: [], sleepGuard: 0, autoStage: 0, current: 'neutral', wakeT: 0, talking: false, busy: false, lastActive: 0 }; Object.assign(c, st);
+  const c = { Date, clearTimeout, setMood: m => { c.current = m; c.moods.push(m); }, restMood: () => 'neutral', restNeutral: false, demo: false, moods: [], sleepGuard: 0, autoStage: 0, current: 'neutral', wakeT: 0, talking: false, busy: false, lastActive: 0 }; Object.assign(c, st);
   vm.runInNewContext(src + ';this.f=noteFace', c); return c; }
 test('sleep', 'awake: a visible face restarts the idle timers (lastActive refreshed)', async () => { const c = faceWorld({}); c.f(); assert(Date.now() - c.lastActive < 50 && c.autoStage === 0); });
 test('sleep', 'sleepy: a face ends sleepy quietly (back to rest mood, no startle) and restarts timers', async () => { const c = faceWorld({ autoStage: 1, current: 'sleepy' }); c.f();
@@ -483,6 +483,19 @@ test('sleep', 'face tracking hook calls noteFace (not noteActive) and sleeping h
   const s = fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8'); assert(!/noteActive\(\);\s*\/\/ a visible face/.test(s));
   // touch / key still wake via noteActive; the sleepy timer still runs when no face is seen
   assert(/addEventListener\(ev, noteActive, true\)/.test(s) && /IDLE_SLEEPY = 40000, IDLE_SLEEP = 70000/.test(s)); });
+
+// ---- fixed5: resting face = smile, neutral only after 30s idle, mic no longer forces curious (SIMULATED page logic) ----
+const phoneSrc = () => fs.readFileSync(process.argv[3] || 'phone_phase4_fixed5.html', 'utf8');
+test('rest', 'opening the mic no longer sets curious; rest mood is smile when recently active, neutral after 30s', async () => { const s = phoneSrc();
+  assert(/function listenCue\(\) \{ \/\*/.test(s) && !/setMood\('curious'\); listenCued = true/.test(s));
+  const code = /function restMood\(\)[^\n]*/.exec(s)[0], c = { Date, REST_NEUTRAL_MS: 30000, lastActive: Date.now() }; vm.runInNewContext(code + '\n;this.r=restMood', c);
+  assert.strictEqual(c.r(), 'smile'); c.lastActive = Date.now() - 31000; assert.strictEqual(c.r(), 'neutral'); });
+test('rest', 'startup mood is smile; 30s idle timer goes smile->neutral (before the 40s sleepy rule); interaction/face restore smile', async () => { const s = phoneSrc();
+  assert(/resize\(\);\s*setMood\('smile'\);/.test(s) && /idle > REST_NEUTRAL_MS && autoStage === 0 && current === 'smile'/.test(s));
+  assert(/IDLE_SLEEPY = 40000, IDLE_SLEEP = 70000/.test(s) && /REST_NEUTRAL_MS = 30000/.test(s));
+  const c = faceWorld({ restNeutral: true, current: 'neutral' }); c.f(); assert.strictEqual(c.current, 'smile'); assert.strictEqual(c.restNeutral, false);
+  const d = faceWorld({ restNeutral: false, current: 'neutral' }); d.f(); assert.deepStrictEqual(d.moods, [], 'a deliberate neutral is not overwritten');
+  const e = faceWorld({ restNeutral: true, current: 'neutral', autoStage: 2 }); e.f(); assert.deepStrictEqual(e.moods, [], 'asleep: still no wake'); });
 
 (async () => {
   console.log('JASMN Phase 3A-2 + Phase 4 simulated tests (Node ' + process.version + ')');
