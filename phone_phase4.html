@@ -822,8 +822,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     if (window.__jmanual || current === 'sleeping') return;       // sliders page open or STOP/sleeping: eyes stay as they are
     if (!isFinite(fx) || !isFinite(fy)) return;
     trackOn = true;
-    ptrX = clamp((.5 - fx) * 2.2, -1, 1);                          // front camera image is not mirrored: face on the image's left = on the screen's right
-    ptrY = clamp((fy - .5) * 2.2, -1, 1);
+    ptrX = clamp((fx - .5) * 2.2, -1, 1);                          // FIXED (real-iPhone report: both axes were inverted): face on the received image's right = eyes to the screen's right
+    ptrY = clamp((.5 - fy) * 2.2, -1, 1);                          // both signs reversed vs. Phase 4 after the real-iPhone report; consistent with the received frame arriving rotated 180 deg vs. the old assumption (not verified in hardware)
     ptrUntil = performance.now() + 800;                            // expires by itself if updates stop
   };
   window.__jTrackEnd = function () { if (trackOn) { trackOn = false; ptrUntil = 0; } };
